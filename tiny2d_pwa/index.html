@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Tiny 2D Survival — v2</title>
+  <style>
+    :root{
+      --w: 800px; --h: 540px; --bg: #0e1116; --fg: #e6edf3;
+      --accent: #5eead4; --danger: #f97316; --good: #84cc16;
+    }
+    *{box-sizing:border-box;font-family: Inter, system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial}
+    body{margin:0;display:flex;min-height:100vh;align-items:center;justify-content:center;background:#0b0e13;color:var(--fg)}
+    .wrap{width:var(--w)}
+    h1{margin:8px 0;text-align:center;font-weight:800;letter-spacing:0.3px}
+    .hud{display:flex;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+    .bar{flex:1;height:14px;background:#1f2736;border-radius:999px;overflow:hidden;box-shadow: inset 0 0 0 1px #111}
+    .bar > span{display:block;height:100%;background:linear-gradient(90deg,var(--good),#22c55e);width:100%}
+    .bar.hunger > span{background:linear-gradient(90deg,#f59e0b,#facc15)}
+    .bar.health > span{background:linear-gradient(90deg,#ef4444,#f97316)}
+    .pill{padding:6px 10px;border:1px solid #263041;border-radius:999px;font-size:12px;opacity:.9}
+    .game{position:relative;width:var(--w);height:var(--h);background:radial-gradient(1200px 700px at 50% 40%, #121722 0%, #0e1116 60%, #06080c 100%);border:1px solid #1c2433;border-radius:18px;overflow:hidden}
+    .ground{position:absolute;inset:0;background-image: radial-gradient(#10161f 1px, transparent 1px);background-size: 40px 40px;opacity:.35}
+
+    .player,.enemy,.pickup,.campfire{position:absolute; width:24px; height:24px; border-radius:6px; display:flex;align-items:center;justify-content:center;user-select:none}
+    .player{background:#60a5fa;box-shadow:0 0 0 2px #1e293b, 0 0 12px rgba(96,165,250,.5)}
+    .enemy{background:#fb7185;box-shadow:0 0 0 2px #3b1e22, 0 0 12px rgba(251,113,133,.4)}
+    .pickup{background:#22c55e;box-shadow:0 0 0 2px #16321e, 0 0 10px rgba(34,197,94,.4)}
+    .campfire{background:#f59e0b;box-shadow:0 0 12px 3px rgba(245,158,11,.55); border-radius:50%}
+    .campfire::after{content:"";position:absolute;width:50px;height:50px;border-radius:50%;background:radial-gradient(circle, rgba(255,184,28,0.25) 0%, rgba(255,184,28,0.12) 40%, transparent 70%);filter:blur(1px)}
+
+    .floating{position:absolute;top:8px;left:8px;font-size:12px;opacity:.8}
+    .controls{margin-top:10px;font-size:14px;opacity:.9;display:flex;justify-content:space-between;gap:8px;align-items:center}
+
+    .overlay{position:absolute;inset:0;background:rgba(0,0,0,.75);backdrop-filter: blur(2px);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px}
+    .overlay h2{margin:0}
+    .btn{padding:10px 14px;border-radius:10px;border:1px solid #2a3345;background:#111827;color:#e5e7eb;cursor:pointer}
+    .btn.small{padding:6px 10px;font-size:12px}
+    .btn:hover{filter:brightness(1.1)}
+  </style>
+
+<link rel="manifest" href="/manifest.json">
+<meta name="theme-color" content="#0b0e13">
+
+</head>
+<body>
+  <div class="wrap">
+    <h1>🌲 Tiny 2D Survival — v2</h1>
+    <div class="hud">
+      <div class="pill">⏱️ <span id="time">0.0</span>s</div>
+      <div class="bar health" title="Health"><span id="healthBar"></span></div>
+      <div class="bar hunger" title="Hunger"><span id="hungerBar"></span></div>
+      <div class="pill">🍗 <span id="food">0</span></div>
+      <div class="pill">🔥 <span id="wood">0</span></div>
+      <div class="pill">👾 <span id="wave">1</span></div>
+      <div class="pill" title="Best survival time">🏆 <span id="best">0.0</span>s</div>
+    </div>
+
+    <div id="game" class="game" tabindex="0">
+      <div class="ground"></div>
+      <div id="player" class="player" style="left:388px;top:258px">🙂</div>
+      <div id="floating" class="floating">WASD / Arrows to move • Space to eat • E to build campfire (5 wood)</div>
+      <div id="overlay" class="overlay" style="display:none">
+        <h2 id="overTitle">Game Over</h2>
+        <div id="overStats"></div>
+        <button class="btn" id="restart">Restart</button>
+      </div>
+    </div>
+    <div class="controls">
+      <div>Goal: survive as long as possible. Campfires slow hunger and repel enemies slightly.</div>
+      <div><button class="btn small" id="resetBest">Reset Best</button></div>
+    </div>
+  </div>
+
+  <script>
+    const game = document.getElementById('game');
+    const playerEl = document.getElementById('player');
+    const overlay = document.getElementById('overlay');
+    const overTitle = document.getElementById('overTitle');
+    const overStats = document.getElementById('overStats');
+    const restartBtn = document.getElementById('restart');
+
+    const healthBar = document.getElementById('healthBar');
+    const hungerBar = document.getElementById('hungerBar');
+    const tEl = document.getElementById('time');
+    const foodEl = document.getElementById('food');
+    const woodEl = document.getElementById('wood');
+    const waveEl = document.getElementById('wave');
+    const bestEl = document.getElementById('best');
+
+    const G = { w: 800, h: 540 };
+
+    let state;
+    let rafId = null; // track animation frame to avoid duplicates
+
+    function init(){
+      // cleanup
+      [...game.querySelectorAll('.enemy,.pickup,.campfire')].forEach(n=>n.remove());
+      keys.clear();
+      // cancel previous RAF if any
+      if(rafId){ cancelAnimationFrame(rafId); rafId = null; }
+
+      state = {
+        x: G.w/2, y: G.h/2, spd: 3.0,
+        vx:0, vy:0,
+        health: 100, hunger: 100,
+        food: 0, wood: 0,
+        foodsEaten: 0,
+        t0: performance.now(), alive: true,
+        enemies: [], pickups: [], campfires: [],
+        wave: 1, nextWaveAt: 12_000, lastSpawn: 0,
+        hungerDrain: 0.8, // per second
+        invulnUntil: 0
+      };
+      updateHUD();
+      spawnLoop();
+      rafId = requestAnimationFrame(loop);
+    }
+
+    function rand(a,b){return Math.random()*(b-a)+a}
+    function clamp(v,a,b){return Math.max(a,Math.min(b,v))}
+
+    function addEnemy(){
+      const e = {
+        x: Math.random()<0.5 ? -20 : G.w+20,
+        y: rand(30, G.h-30),
+        spd: rand(1.2, 1.8) + (state.wave-1)*0.2,
+        el: document.createElement('div')
+      };
+      e.el.className='enemy';
+      e.el.textContent='👾';
+      game.appendChild(e.el);
+      state.enemies.push(e);
+    }
+
+    function addPickup(kind){
+      const p = {kind, x: rand(20, G.w-40), y: rand(40, G.h-40), el: document.createElement('div')};
+      p.el.className='pickup';
+      p.el.textContent = kind==='food' ? '🍇' : '🪵';
+      p.el.style.width = p.el.style.height = '20px';
+      game.appendChild(p.el);
+      state.pickups.push(p);
+    }
+
+    function addCampfire(){
+      const c = {x: state.x, y: state.y, r: 80, el: document.createElement('div'), born: performance.now()};
+      c.el.className='campfire';
+      c.el.title = 'Warmth! Hunger drains slower nearby.';
+      game.appendChild(c.el);
+      state.campfires.push(c);
+      positionEl(c.el, c.x-12, c.y-12);
+    }
+
+    function positionEl(el, x, y){ el.style.left = x+"px"; el.style.top = y+"px"; }
+
+    const keys = new Set(); // cleared on restart to fix stuck-input glitch
+    game.addEventListener('keydown', e=>{ keys.add(e.key.toLowerCase()); if(['e',' '].includes(e.key.toLowerCase())) e.preventDefault(); });
+    game.addEventListener('keyup', e=>{ keys.delete(e.key.toLowerCase()); });
+    game.addEventListener('click', ()=> game.focus());
+
+    restartBtn.addEventListener('click', ()=>{ overlay.style.display='none'; init(); game.focus(); });
+
+    function tryBuild(){ if(state.wood >= 5){ state.wood -= 5; addCampfire(); updateHUD(); } }
+
+    function spawnLoop(){
+      for(let i=0;i<4;i++) addEnemy();
+      for(let i=0;i<5;i++) addPickup('food');
+      for(let i=0;i<4;i++) addPickup('wood');
+    }
+
+    function updateHUD(){
+      healthBar.style.width = clamp(state.health,0,100)+'%';
+      hungerBar.style.width = clamp(state.hunger,0,100)+'%';
+      foodEl.textContent = state.food;
+      woodEl.textContent = state.wood;
+      waveEl.textContent = state.wave;
+      const best = Number(localStorage.getItem('tiny2d_best_time')||0);
+      bestEl.textContent = best.toFixed(1);
+    }
+
+    function rectsOverlap(a,b){ return Math.abs(a.x-b.x) < 18 && Math.abs(a.y-b.y) < 18; }
+    function nearestCampfire(x,y){
+      let dMin=1e9, near=null;
+      for(const c of state.campfires){ const dx=c.x-x, dy=c.y-y; const d=Math.hypot(dx,dy); if(d<dMin){ dMin=d; near=c; } }
+      return {near, dMin};
+    }
+
+    function loop(){
+      rafId = requestAnimationFrame(loop);
+      if(!state.alive) return;
+      const now = performance.now();
+      const dt = 16; // ~60fps
+
+      // movement
+      const k = (keys.has('arrowup')||keys.has('w')) - (keys.has('arrowdown')||keys.has('s'));
+      const h = (keys.has('arrowright')||keys.has('d')) - (keys.has('arrowleft')||keys.has('a'));
+      const len = Math.hypot(h,k) || 1;
+      state.vx = (h/len)*state.spd; state.vy = (k/len)*state.spd;
+      state.x = clamp(state.x + state.vx, 12, G.w-12);
+      state.y = clamp(state.y - state.vy, 12, G.h-12);
+      positionEl(playerEl, state.x-12, state.y-12);
+
+      // interact
+      if(keys.has('e')){ tryBuild(); keys.delete('e'); }
+      if(keys.has(' ')){
+        if(state.food>0 && state.hunger<95){ state.food--; state.hunger = Math.min(100, state.hunger+35); state.foodsEaten++; updateHUD(); }
+        keys.delete(' ');
+      }
+
+      // hunger drain (slower near campfire)
+      let drain = state.hungerDrain;
+      const {near, dMin} = nearestCampfire(state.x, state.y);
+      if(near && dMin < near.r){ drain *= 0.25; }
+      state.hunger -= (drain * dt/1000);
+      if(state.hunger <= 0){ state.health -= 8 * dt/1000; }
+
+      // pickups
+      for(let i=state.pickups.length-1;i>=0;i--){
+        const p = state.pickups[i];
+        if(rectsOverlap({x:state.x,y:state.y},{x:p.x,y:p.y})){
+          if(p.kind==='food') state.food++; else state.wood++;
+          p.el.remove(); state.pickups.splice(i,1); updateHUD();
+        } else { positionEl(p.el, p.x-10, p.y-10); }
+      }
+
+      // enemies seek player
+      for(const e of state.enemies){
+        const dx = state.x - e.x, dy = state.y - e.y; const d = Math.hypot(dx,dy)||1;
+        const n = nearestCampfire(e.x,e.y);
+        const avoidCamp = (n.near && n.dMin < n.near.r);
+        const mult = avoidCamp ? -0.6 : 1.0;
+        e.x += (dx/d) * e.spd * mult; e.y += (dy/d) * e.spd * mult;
+        positionEl(e.el, e.x-12, e.y-12);
+        if(d<18 && now>state.invulnUntil){ state.health -= 12; state.invulnUntil = now + 500; }
+      }
+
+      // wave & spawns
+      if(now - state.t0 > state.nextWaveAt){
+        state.wave++;
+        state.nextWaveAt += 12000;
+        for(let i=0;i<2+Math.min(6,state.wave);i++) addEnemy();
+        for(let i=0;i<5;i++) addPickup(Math.random()<0.6?'food':'wood');
+      }
+
+      // trickle spawns
+      if(now - state.lastSpawn > 2000){
+        state.lastSpawn = now;
+        if(Math.random()<0.5) addPickup('food'); else addPickup('wood');
+        if(state.enemies.length < 8 + state.wave) addEnemy();
+      }
+
+      // campfire lifetime (2 minutes)
+      for(let i=state.campfires.length-1;i>=0;i--){
+        const c = state.campfires[i];
+        if(now - c.born > 120000){ c.el.remove(); state.campfires.splice(i,1); }
+      }
+
+      // death check
+      if(state.health<=0){
+        state.alive=false;
+        const survived = ((now - state.t0)/1000).toFixed(1);
+        tEl.textContent = survived;
+        const bestPrev = Number(localStorage.getItem('tiny2d_best_time')||0);
+        const sVal = Number(survived);
+        let newRecord = false;
+        if(sVal > bestPrev){ localStorage.setItem('tiny2d_best_time', sVal.toString()); newRecord = true; }
+        const bestWavePrev = Number(localStorage.getItem('tiny2d_best_wave')||0);
+        if(state.wave > bestWavePrev) localStorage.setItem('tiny2d_best_wave', String(state.wave));
+
+        overTitle.textContent = newRecord ? '🏆 New Record!' : '💀 You died';
+        overStats.innerHTML = `Survived <b>${survived}s</b> • Wave <b>${state.wave}</b> • Food eaten <b>${state.foodsEaten}</b><br>
+          Best: <b>${Math.max(sVal,bestPrev).toFixed(1)}s</b> • Best Wave: <b>${Math.max(state.wave,bestWavePrev)}</b>`;
+        overlay.style.display='flex';
+      }
+
+      // HUD update
+      tEl.textContent = ((now - state.t0)/1000).toFixed(1);
+      updateHUD();
+    }
+
+    // start
+    init();
+    game.focus();
+
+    // reset best button
+    document.getElementById('resetBest').addEventListener('click', ()=>{
+      localStorage.removeItem('tiny2d_best_time');
+      localStorage.removeItem('tiny2d_best_wave');
+      updateHUD();
+    });
+  </script>
+
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js');
+  });
+}
+</script>
+
+</body>
+</html>
